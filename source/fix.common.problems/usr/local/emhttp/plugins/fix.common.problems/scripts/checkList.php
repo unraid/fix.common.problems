@@ -53,8 +53,10 @@ $checkList = "
 * Check for destination set for Alert level notifications
 * Check for destination set for Warning level notifications 
 * Check for email server and recipient addresses set if email notifications are selected
-* Check for plugins installed being blacklisted
+* Check for plugins installed being blacklisted or deprecated (Moderation.json and the flags in the application feed)
 * Check for plugins installed not being known to Community Applications (implies incompatible)
+* Check for commands (python3, python, pip3, perl, node) installed by one plugin and used by other plugins
+* Check for plugins whose Community Applications requirement (Requires / RequiresFile) is missing or deprecated
 * Check for ad blocker's interfering with unRaid
 * Check for illegal characters in share names
 * Check for docker applications not running in the network mode template author specifies
@@ -64,7 +66,7 @@ $checkList = "
 * Check for cache floor greater than cache total space
 * Check for permissions of 0777 on shares
 * Check for Hack Attacks on your server
-* Check for Moderated / Blacklisted docker applications
+* Check for Moderated / Blacklisted / Deprecated docker applications (Moderation.json and the flags in the application feed)
 * Check for plugins incompatible for your unRaid version
 * Check for cache only shares, but no cache drive
 * Check for user shares named the same as a disk share
