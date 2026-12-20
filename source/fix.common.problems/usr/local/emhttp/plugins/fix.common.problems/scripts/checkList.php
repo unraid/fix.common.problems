@@ -38,6 +38,7 @@ $checkList = "
 * Look for file system errors
 * Check if plugins are up to date (and ignore if autoupdate settings are enabled in CA)
 * Check for docker applications updates available
+* Check for docker applications whose image can no longer be pulled from its registry
 * Check individual docker application's /config mappings set to /mnt/user (should be /mnt/cache) (skipped 6.2-rc3+)
 * Check for /var/log greater than 50% full
 * Check for tmpfs greater than 75 % full
@@ -54,7 +55,7 @@ $checkList = "
 * Check for destination set for Alert level notifications
 * Check for destination set for Warning level notifications 
 * Check for email server and recipient addresses set if email notifications are selected
-* Check for plugins installed being blacklisted
+* Check for plugins installed being blacklisted or deprecated (Moderation.json and the flags in the application feed)
 * Check for plugins installed not being known to Community Applications (implies incompatible)
 * Check for ad blocker's interfering with unRaid
 * Check for illegal characters in share names
@@ -65,9 +66,10 @@ $checkList = "
 * Check for cache floor greater than cache total space
 * Check for permissions of 0777 on shares
 * Check for Hack Attacks on your server
-* Check for Moderated / Blacklisted docker applications
+* Check for Moderated / Blacklisted / Deprecated docker applications (Moderation.json and the flags in the application feed)
 * Check for docker applications whose template now has required settings with no default that are missing from the saved template
 * Check for plugins incompatible for your unRaid version
+* Check for an AMD processor reporting a fault as the reason for the last reset
 * Check for cache only shares, but no cache drive
 * Check for user shares named the same as a disk share
 * Check for extra parameters set via Repository section instead of Extra Parameters Section (docker Apps)

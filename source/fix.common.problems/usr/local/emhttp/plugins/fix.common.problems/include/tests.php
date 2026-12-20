@@ -492,6 +492,64 @@ function dockerUpToDate() {
   }
 }
 
+##################################################################################
+# Check for docker applications whose image can no longer be pulled from its    #
+# registry (removed or made private). Unraid's own update check only shows      #
+# "not available" for these, the same as for a network problem.                #
+##################################################################################
+
+function dockerImageUnavailable() {
+  global $fixPaths, $dockerRunning;
+
+  if ( ! $dockerRunning ) return;
+
+  $DockerClient = new DockerClient();
+  $info = $DockerClient->getDockerContainers();
+  $updateStatus = readJsonFile($fixPaths['dockerUpdateStatus']);
+
+  # only what Unraid's update check could not answer: status undef, or no remote digest.  Without a local digest the image was
+  # never pulled (built on this server), and an image pinned by digest is not updated anyway
+  $ask = [];
+  foreach ($info as $docker) {
+    $status = $updateStatus[$docker['Image']] ?? null;
+    if ( ! is_array($status) || empty($status['local']) || strpos($docker['Image'],"@") !== false ) continue;
+    if ( ($status['status'] ?? "") == "undef" || ($status['remote'] ?? null) === null ) $ask[$docker['Name']] = $docker['Image'];
+  }
+  if ( ! $ask ) return;
+
+  # The template address tells an app from Apps: an image built on this server can have a local digest too, and has none
+  $templateURLs = [];
+  foreach ($ask as $name => $image) {
+    $userTemplate = "{$fixPaths['dockerTemplates']}/my-$name.xml";
+    $xml = is_file($userTemplate) ? @simplexml_load_file($userTemplate) : false;
+    $url = $xml ? trim((string)$xml->TemplateURL) : "";
+    if ( $url && strtolower($url) != "false" ) $templateURLs[$name] = $url;
+  }
+  $ask = array_intersect_key($ask,$templateURLs);
+  if ( ! $ask ) return;
+
+  $cacheFile = $fixPaths['tempFiles']."/registry-state.json";
+  $get = fcpRegistryLimit("fcpRegistryGet",15);
+  $states = fcpImageStates(array_values($ask),$cacheFile,$get);
+  if ( ! in_array("unavailable",$states) ) return;
+  $templates = readJsonFile($fixPaths['templates']);
+  $allApps = is_array($templates['applist'] ?? null) ? $templates['applist'] : [];
+
+  foreach ($ask as $name => $image) {
+    if ( ($states[$image] ?? "") != "unavailable" ) continue;
+    $registry = fcpImageRef($image)[0];
+    $newImage = fcpMovedImage($allApps,$templateURLs[$name],$image);
+    if ( $newImage && fcpImageStates([$newImage],$cacheFile,$get)[$newImage] != "ok" ) $newImage = "";
+
+    $action = "Docker Application <b>$name</b>: its image <b>".htmlspecialchars($image)."</b> can't be pulled from $registry any more. The registry refuses it, as it does for an image that was removed or made private, so Unraid can't update it and a reinstall would fail. ";
+    if ( $newImage )
+      $action .= "Community Applications lists this app with the image <b>".htmlspecialchars($newImage)."</b>, which can be pulled: Docker tab, Edit, set Repository to it, then Apply. Check the app's support thread first if you are not sure. ".addLinkButton("Docker","/Docker");
+    else
+      $action .= "Check the app's support thread or project page for where the image is published now, then change Repository on the Docker tab (Edit, Apply). ".addLinkButton("Docker","/Docker");
+    addWarning("Docker Application <b>$name</b>: image can't be pulled any more",$action);
+  }
+}
+
 ######################################################################
 # Check for docker application's config folders pointed at /mnt/user #
 ######################################################################
@@ -771,23 +829,38 @@ function blacklistedPluginsInstalled() {
   global $fixPaths, $fixSettings, $autoUpdateOverride, $developerMode, $communityApplicationsInstalled, $dockerRunning, $ignoreList, $shareList;
 
   $caModeration = readJsonFile($fixPaths['moderation']);
-  if ( $caModeration ) {
+  $templates = readJsonFile($fixPaths['templates']);
+  if ( ! $caModeration ) {
+    addOther("Could not check for <b>blacklisted</b> plugins","The download of the blacklist failed");
+  }
+  if ( $caModeration || $templates ) {
     $pluginList = array_diff(scandir("/var/log/plugins"),array(".",".."));
     foreach ($pluginList as $plugin) {
       if ( ! is_file("/var/log/plugins/$plugin") ) {
         continue;
       }
       $pluginPath = escapeshellarg("/var/log/plugins/$plugin");
-      $pluginURL = getRedirectedURL(resolveCAProxyURL(exec("/usr/local/emhttp/plugins/dynamix.plugin.manager/scripts/plugin pluginURL $pluginPath")));
+      $installedURL = resolveCAProxyURL(exec("/usr/local/emhttp/plugins/dynamix.plugin.manager/scripts/plugin pluginURL $pluginPath"));
+      $pluginURL = getRedirectedURL($installedURL);
       if ( isset($caModeration[$pluginURL]['Blacklist']) ) {
         addError("Blacklisted plugin <b>$plugin</b>","This plugin has been blacklisted and should no longer be used due to the following reason(s): <em><b>".$caModeration[$pluginURL]['ModeratorComment']."</b></em>  You should remove this plugin as its continued installation may cause adverse effects on your server.".addLinkButton("Plugins","/Plugins"));
       }
       if ( isset($caModeration[$pluginURL]['Deprecated']) ) {
         addWarning("Deprecated plugin <b>$plugin</b>","This plugin has been deprecated and should no longer be used due to the following reason(s): <em><b>".$caModeration[$pluginURL]['ModeratorComment']."</b></em>  While this plugin should still be functional, it is not recommended to continue to use it.".addLinkButton("Plugins","/Plugins"));
       }
+      if ( isset($caModeration[$pluginURL]['Blacklist']) || isset($caModeration[$pluginURL]['Deprecated']) ) continue;
+      # Flags set in the plugin's own template reach the application feed but not Moderation.json
+      $status = caFeedStatus($templates,$pluginURL) ?? caFeedStatus($templates,$installedURL);
+      if ( ! $status ) continue;
+      $name = $status['Name'] ? "<b>{$status['Name']}</b>" : "This plugin";
+      $reason = ($status['Reason'] && $status['Reason'] != "Deprecated application") ? "  Reason given: <em>".$status['Reason']."</em>" : "";
+      $more = $status['Support'] ? " (More Information)" : "";
+      if ( $status['Blacklist'] ) {
+        addError("Blacklisted plugin <b>$plugin</b>","$name is blacklisted in Community Applications, so it can no longer be installed from there.$reason  You should remove it, as its continued installation may cause adverse effects on your server.".addLinkButton("Plugins","/Plugins"),$status['Support']);
+      } elseif ( $status['Deprecated'] ) {
+        addWarning("Deprecated plugin <b>$plugin</b>","$name is marked deprecated in Community Applications, by its author or by the moderators.$reason  It should still work for now, but Community Applications no longer offers it for new installs and it may stop working after a future Unraid update.  Check its support thread$more for a replacement or a maintained fork, then remove it here:".addLinkButton("Plugins","/Plugins"),$status['Support']);
+      }
     }
-  } else {
-    addOther("Could not check for <b>blacklisted</b> plugins","The download of the blacklist failed");
   }
 }
 
@@ -1142,23 +1215,26 @@ function checkForModeration() {
   if ( ! $dockerRunning ) { return; }
 
   $moderation = readJsonFile($fixPaths['moderation']);
-  if ( ! is_array($moderation) ) { return; }
+  if ( ! $moderation ) { return; }
+  $templates = readJsonFile($fixPaths['templates']);
 
   $dockerClient = new DockerClient();
   $info = $dockerClient->getDockerContainers();
 
   foreach ( $info as $dockerApp ) {
     $image = $dockerApp['Image'];
-    $Repository = str_replace(":latest","",$image);
+    $Repository = preg_replace("/:latest$/","",$image);
 
-    $comments = [];
-    if ( isset($moderation[$image]['ModeratorComment']) ) {
-      $comments = $moderation[$image];
-    }
-    if ( isset($moderation[$Repository]['ModeratorComment']) ) {
-      $comments = $moderation[$Repository];
-    }
+    $comments = moderationForImage($moderation,$image,[$image,$Repository],"ModeratorComment");
     if ( empty($comments) ) {
+      # Flags set in the app's own template (or by CA itself) reach the application feed but not Moderation.json
+      $status = caFeedStatus($templates,$image,false);
+      if ( $status && ($status['Blacklist'] || $status['Deprecated']) ) {
+        $reason = ($status['Reason'] && $status['Reason'] != "Deprecated application") ? "  Reason given: <em>".$status['Reason']."</em>" : "";
+        $what = $status['Blacklist'] ? "blacklisted" : "deprecated";
+        $more = $status['Support'] ? " (More Information)" : "";
+        addWarning("Docker application <b>".$dockerApp['Name']."</b> is $what in Community Applications","<b>".$dockerApp['Name']."</b> (".$dockerApp['Image'].") is marked $what in Community Applications, by its template author or by the moderators.$reason  It may still run, but Community Applications no longer offers it for new installs and it may stop receiving updates.  Check its support thread$more for a replacement.".addLinkButton("Docker","/Docker"),$status['Support']);
+      }
       continue;
     }
     if ( isset($comments['Blacklist']) ) {
@@ -1196,7 +1272,7 @@ function pluginNotCompatible() {
     foreach ( $allApps as $app ) {
       if ( isset($app['Plugin']) ) {
         if ( $app['PluginURL'] == $pluginURL ) {
-          if ( isset($moderation[$pluginURL]) ) {
+          if ( is_array($moderation[$pluginURL] ?? null) ) {
             $app = array_merge($app,$moderation[$pluginURL]);
           }
           if ( ! versionCheck($app) ) {
@@ -1572,7 +1648,26 @@ function templateRequiredFields() {
   global $fixPaths, $dockerRunning;
 
   if ( ! $dockerRunning ) { return; }
-  $feed = readJsonFile($fixPaths['templates']);
+  $dockerClient = new DockerClient();
+  $dockerTemplates = new DockerTemplates();
+  $myTemplates = $dockerTemplates->getAllInfo();
+  # the containers that can be compared; without any, the large feed is not needed
+  $myContainers = [];
+  foreach ($dockerClient->getDockerContainers() as $container) {
+    $name = $container['Name'];
+    # the saved template Docker Manager uses for this container; none when something else made it (compose, docker run)
+    $templateFile = $myTemplates[$name]['template'] ?? "";
+    if ( ! $templateFile || ! is_file($templateFile) ) { continue; }
+    $xml = @simplexml_load_file($templateFile);
+    if ( ! $xml ) { continue; }
+    # a version 2 template (what Docker Manager saves) without Config lines has no fields; an old version 1 template is not compared
+    if ( ! isset($xml->Config) && (string)$xml['version'] != "2" ) { continue; }
+    $url = trim((string)$xml->TemplateURL);
+    if ( ! $url || strtolower($url) == "false" ) { continue; }
+    $myContainers[$name] = $xml;
+  }
+  if ( ! $myContainers ) { return; }
+  $feed = fullApplicationFeed();
   if ( ! is_array($feed['applist'] ?? null) ) { return; }
 
   # raw GitHub address without scheme variants or branch, so master and main match
@@ -1624,24 +1719,13 @@ function templateRequiredFields() {
     }
   }
 
-  $dockerClient = new DockerClient();
-  $dockerTemplates = new DockerTemplates();
-  $myTemplates = $dockerTemplates->getAllInfo();
-  foreach ($dockerClient->getDockerContainers() as $container) {
-    $name = $container['Name'];
-    # the saved template Docker Manager uses for this container; none when something else made it (compose, docker run)
-    $templateFile = $myTemplates[$name]['template'] ?? "";
-    if ( ! $templateFile || ! is_file($templateFile) ) { continue; }
-    $xml = @simplexml_load_file($templateFile);
-    if ( ! $xml ) { continue; }
-    # a version 2 template (what Docker Manager saves) without Config lines has no fields; an old version 1 template is not compared
-    if ( ! isset($xml->Config) && (string)$xml['version'] != "2" ) { continue; }
+  foreach ($myContainers as $name => $xml) {
     $image = $baseKey((string)$xml->Repository);
     $url = trim((string)$xml->TemplateURL);
 
     # match by template address, and the image has to be the same (it may have moved to another registry);
     # no match, or several and nothing to tell them apart, means nothing is compared
-    $found = ($url && strtolower($url) != "false") ? ($byUrl[$urlKey($url)] ?? []) : [];
+    $found = $byUrl[$urlKey($url)] ?? [];
     $found = array_values(array_filter($found,function($i) use ($apps,$baseKey,$image) { return $baseKey($apps[$i]['Repository']) == $image; }));
     if ( count($found) > 1 ) {
       $support = trim((string)$xml->Support);
@@ -1808,17 +1892,23 @@ function checkDockerCompatible() {
     $image = $dockerApp['Image'];
     $Repository = explode(":",$image);
     $index = searchArray($allApps,"Repository",$Repository[0]);
-    if ( $index === false ) { continue;}
-    $template = $allApps[$index];
-    if ( isset($moderation[$Repository[0]]) ) {
-      $template = array_merge($template,$moderation[$Repository[0]]);
+    # several templates can use one image: warn only when none of them fits this version of Unraid
+    $candidates = ( $index === false ) ? templatesForImage($allApps,$image) : [$allApps[$index]];
+    # an official image (nginx, redis) belongs to no single app, so the limits of one app's template say nothing about it
+    $official = strpos(normalizeImage($image)['name'],"library/") === 0;
+    $template = null;
+    foreach ( $candidates as $candidate ) {
+      if ( $official ) { unset($candidate['MinVer'],$candidate['MaxVer']); }
+      $candidate = array_merge($candidate,moderationForImage($moderation,$image,[$candidate['Repository'],$Repository[0]],"",true));
+      if ( versionCheck($candidate) ) { continue 2; }
+      $template = $template ?? $candidate;
     }
-    if ( ! versionCheck($template) ) {
-      unset($verMsg);
-      if ( $template['MinVer'] ) {
+    if ( $template ) {
+      $verMsg = "";
+      if ( $template['MinVer'] ?? "" ) {
         $verMsg = "Minimum OS Version: Unraid v{$template['MinVer']} ";
       }
-      if ( $template['MaxVer'] ) {
+      if ( $template['MaxVer'] ?? "" ) {
         $verMsg .= "Maximum OS Version: Unraid v{$template['MaxVer']}";
       }
       addWarning("{$template['Name']} ({$template['Repository']}) Incompatible","{$template['Name']} has been flagged as being incompatible with your version of Unraid.  $verMsg");
@@ -3029,5 +3119,76 @@ function TSHostMode() {
       }
     }
   }
+}
+
+##############################################################################
+# AMD: the reset before this boot was caused by a hardware fault            #
+##############################################################################
+function amdResetReason() {
+  global $fixPaths, $fixSettings, $autoUpdateOverride, $developerMode, $communityApplicationsInstalled, $dockerRunning, $ignoreList, $shareList, $unRaidVersion;
+
+  # On AMD Zen the kernel (6.16 and later, arch/x86/kernel/cpu/amd.c) reads the FCH S5 reset status at boot, clears it, and logs
+  # one line per reason bit: "x86/amd: Previous system reset reason [0x08000800]: an uncorrected error caused a data fabric sync flood event"
+  # /var/log is in RAM, so every syslog file there belongs to the current boot.
+  $value = null;
+  $varLog = @scandir($fixPaths['syslogPath']);
+  if ( ! is_array($varLog) ) { return; }
+  foreach ($varLog as $syslog) {
+    if ( ! startsWith($syslog,"syslog") ) { continue; }
+    $file = $fixPaths['syslogPath']."/".$syslog;
+    if ( ! is_file($file) ) { continue; }
+    $output = [];
+    exec("grep -a -h -o -E 'kernel: (\[ *[0-9.]+\] )?x86/amd: Previous system reset reason \[0x[0-9a-fA-F]{1,8}\]' ".escapeshellarg($file)." 2>/dev/null | tail -n 1",$output);
+    if ( $output && preg_match("/\[0x([0-9a-f]+)\]/i",end($output),$match) ) {
+      $value = hexdec($match[1]);
+    }
+  }
+  # all ones: the register could not be read (kernel 6.16 logs that value too)
+  if ( $value === null || $value === 0xffffffff ) { return; }
+
+  # A reset or power-off someone asked for (power button, reset button, reboot, ACPI, remote).  Some kernels and boards keep old
+  # reason bits, so a fault next to one of these can be from an earlier reset: say nothing then
+  foreach ([1,2,4,16,17,18,19,20,21,22,26] as $bit) {
+    if ( $value & (1 << $bit) ) { return; }
+  }
+
+  # Bits that mean a fault
+  $faults = [
+    0  => ["thermal", "the thermal trip pin was tripped"],
+    9  => ["thermal", "the processor's internal thermal limit was tripped"],
+    23 => ["fault", "an internal processor shutdown event occurred"],
+    24 => ["timer", "the system failed to boot before the failed-boot timer expired"],
+    25 => ["timer", "the hardware watchdog timer expired"],
+    27 => ["fault", "an uncorrected error caused a data fabric sync flood event"],
+    29 => ["fault", "the FCH and MP1 failed the warm reset handshake"],
+    30 => ["fault", "a parity error occurred"],
+    31 => ["fault", "a software sync flood event occurred"],
+  ];
+  $found = [];
+  $kinds = [];
+  foreach ($faults as $bit => $fault) {
+    if ( $value & (1 << $bit) ) {
+      $found[] = $fault[1];
+      $kinds[$fault[0]] = true;
+    }
+  }
+  if ( ! $found ) { return; }
+
+  $advice = "";
+  if ( isset($kinds["thermal"]) ) {
+    $advice .= "Check the processor cooler is seated and its fan runs, the case airflow, and dust. ";
+  }
+  if ( isset($kinds["timer"]) ) {
+    $advice .= "A timer reset the system because it stopped responding. The cause can be software as well as hardware, so also think of what was running or had just been changed. ";
+  }
+  if ( isset($kinds["fault"]) ) {
+    $advice .= "This does not say which part caused it: the processor or its memory controller, the RAM, the board's power delivery or the power supply. A Machine Check Events warning in this list, if there is one, can tell more. Common first steps: update the BIOS (it carries AMD's AGESA firmware) and load its defaults, run the RAM at its default speed (XMP/DOCP/EXPO off), set Power Supply Idle Control to Typical Current Idle, then run several passes of Memtest86+. If the resets continue, test one DIMM at a time, then the power supply. ";
+  }
+  addWarning("<b>AMD processor</b> reports that the last reset before this boot was caused by a fault",
+    "At boot the processor reported why the system last reset: <b>".implode("</b>; <b>",$found)."</b> (reset status ".sprintf("0x%08x",$value)."). ".
+    "It did not report a reboot, a shutdown or a button press. ".
+    $advice.
+    "If it happens again, send the syslog to a <a href='https://docs.unraid.net/go/syslog-server/' target='_blank'>remote syslog server</a>, so that the lines before the reset are kept. The message normally goes away after the next reboot.",
+    "https://forums.unraid.net/topic/46802-faq-for-unraid-v6/page/2/#findComment-819173");
 }
 ?>
