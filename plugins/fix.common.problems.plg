@@ -3,7 +3,7 @@
 <!ENTITY name      "fix.common.problems">
 <!ENTITY author    "Lime Technology">
 <!ENTITY version   "2026.12.20a">
-<!ENTITY md5       "8a1cd52090ebad8b399f4798bd1e58f2">
+<!ENTITY md5       "f88cccba94230dd47f6fcf013da2f733">
 <!ENTITY launch    "Settings/FixProblems">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "unraid/fix.common.problems">
@@ -23,8 +23,15 @@
 - Added: Check for Intel Atom C2000 processors affected by erratum AVR54
 - Added: Check for scrub and balance schedules of a pool or disk that no longer exists or has a different file system
 - Added: Note devices that keep ASPM enabled after their driver tried to switch it off
+- Added: Check for plugins and docker applications marked deprecated or blacklisted in the application feed
+- Added: Check for docker applications whose image can no longer be pulled
+- Added: Check for an AMD processor reporting a fault as the reason for the last reset
 - Fixed: Ignoring a warning did not always work if it contained certain characters
 - Fixed: Typo in the log type message
+- Fixed: Moderator comments and version limits were missed for images written in another way, such as official Docker Hub images
+- Fixed: Two scans at the same time could interfere, and the page could wait forever for a scan that did not finish
+- Fixed: A failed download of the application feed no longer replaces the saved copy
+- Changed: Scans use the smaller application feed and need much less memory
 
 ###2026.12.20
 - Fixed: Scans ran out of memory and did not finish due to the size of the application feed
