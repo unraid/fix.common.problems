@@ -3,7 +3,7 @@
 <!ENTITY name      "fix.common.problems">
 <!ENTITY author    "Lime Technology">
 <!ENTITY version   "2026.12.20a">
-<!ENTITY md5       "3af1b8e1faa82d972675435b33690e28">
+<!ENTITY md5       "8a1cd52090ebad8b399f4798bd1e58f2">
 <!ENTITY launch    "Settings/FixProblems">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "unraid/fix.common.problems">
@@ -17,7 +17,14 @@
 - Security: Names in warnings can no longer run commands when a scan logs them or sends a notification
 - Security: Names in warnings can no longer run scripts from the Ignore and Monitor buttons
 - Added: Check for shares set to Copy-on-Write whose btrfs folder has the NOCOW attribute
+- Added: Check for docker applications missing settings that their template now requires
+- Added: Check for a shutdown time-out shorter than the containers and VMs may need to stop
+- Added: Check for docker applications using the network of a container that no longer exists
+- Added: Check for Intel Atom C2000 processors affected by erratum AVR54
+- Added: Check for scrub and balance schedules of a pool or disk that no longer exists or has a different file system
+- Added: Note devices that keep ASPM enabled after their driver tried to switch it off
 - Fixed: Ignoring a warning did not always work if it contained certain characters
+- Fixed: Typo in the log type message
 
 ###2026.12.20
 - Fixed: Scans ran out of memory and did not finish due to the size of the application feed
