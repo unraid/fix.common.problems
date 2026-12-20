@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "fix.common.problems">
 <!ENTITY author    "Lime Technology">
-<!ENTITY version   "2026.12.20">
-<!ENTITY md5       "8a8a7d9d52552e4dbee6ea3c8dce800f">
+<!ENTITY version   "2026.12.20a">
+<!ENTITY md5       "3af1b8e1faa82d972675435b33690e28">
 <!ENTITY launch    "Settings/FixProblems">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "unraid/fix.common.problems">
@@ -13,6 +13,12 @@
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="warning" min="6.7.0">
 
 <CHANGES>
+###2026.12.20a
+- Security: Names in warnings can no longer run commands when a scan logs them or sends a notification
+- Security: Names in warnings can no longer run scripts from the Ignore and Monitor buttons
+- Added: Check for shares set to Copy-on-Write whose btrfs folder has the NOCOW attribute
+- Fixed: Ignoring a warning did not always work if it contained certain characters
+
 ###2026.12.20
 - Fixed: Scans ran out of memory and did not finish due to the size of the application feed
 - Fixed: PHP deprecation warnings when a container has no template
