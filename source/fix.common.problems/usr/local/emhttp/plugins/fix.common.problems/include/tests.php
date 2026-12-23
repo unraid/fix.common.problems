@@ -2157,6 +2157,121 @@ function flashSyslog() {
   }
 }
 
+############################################################
+# Check for frequent writes to the USB boot flash          #
+############################################################
+# Rate = "writes completed" of the boot device in /proc/diskstats over the time since the previous scan (at least an
+# hour). There is no since-boot fallback: a test server wrote 4,265 times in its first 6 minutes after one boot and a
+# few hundred after others, so a boot-time burst would be read as a daily rate. The previous sample is kept in RAM
+# (tempFiles), never on the flash. Only a FAT-formatted /boot on a USB device is checked: internal boot
+# (7.3+) uses SSD/NVMe/eMMC, which this rate does not describe. The folder names come from file and folder mtimes on
+# the flash inside the measured window. A window over the rate with fewer than $minWrites writes gives no verdict yet:
+# one settings Apply, share Apply or Docker template save is about 10 writes, so nine of them in an hour read as more
+# than 2,000 a day. The older sample is kept instead, and a steady writer passes $minWrites within a few scans. Once
+# a window has warned, the following windows are judged by the rate alone, so a known writer shows in every scan,
+# and a scan inside the minimum window repeats that warning. A sample or a file time from the future (clock set back,
+# wrong date on a file) is not used.
+function flashWriteRate($maxPerDay=2000,$minWindow=3600,$minWrites=500) {
+  global $fixPaths;
+
+  $boot = null;
+  foreach ( @file("/proc/mounts",FILE_IGNORE_NEW_LINES) ?: [] as $line ) {
+    $m = explode(" ",$line);
+    if ( ($m[1] ?? "") == "/boot" ) $boot = $m;
+  }
+  if ( ! $boot || $boot[2] != "vfat" || strpos($boot[0],"/dev/") !== 0 ) return;
+  $part = basename($boot[0]);
+  $disk = basename(dirname(realpath("/sys/class/block/$part") ?: ""));
+  if ( ! is_dir("/sys/block/$disk") ) $disk = $part;
+  if ( strpos(realpath("/sys/block/$disk") ?: "","/usb") === false ) return;
+
+  $now = time();
+  $sample = null;
+  foreach ( @file("/proc/diskstats",FILE_IGNORE_NEW_LINES) ?: [] as $line ) {
+    $f = preg_split("/\s+/",trim($line));
+    if ( ($f[2] ?? "") === $disk ) $sample = ["boot"=>trim(@file_get_contents("/proc/sys/kernel/random/boot_id")),"disk"=>$disk,"time"=>$now,"writes"=>(int)$f[7],"sectors"=>(int)$f[9]];
+  }
+  if ( ! $sample || ! $sample['boot'] ) return;
+
+  $stateFile = $fixPaths['tempFiles']."/flashWriteRate.json";
+  $previous = @json_decode(@file_get_contents($stateFile),true);
+  $usable = is_array($previous) && ($previous['boot'] ?? "") === $sample['boot'] && ($previous['disk'] ?? "") === $disk && isset($previous['time'],$previous['sectors']) && $previous['time'] <= $now && ($previous['writes'] ?? PHP_INT_MAX) <= $sample['writes'] && $previous['sectors'] <= $sample['sectors'];
+  if ( ! $usable ) {
+    @file_put_contents($stateFile,json_encode($sample));   # first scan of this boot: the next scan measures from here
+    return;
+  }
+  if ( $now - $previous['time'] < $minWindow ) {   # keep the older sample so the next scan measures a longer window
+    if ( is_array($previous['warned'] ?? null) ) addWarning($previous['warned'][0],$previous['warned'][1]);   # and repeat its verdict until the next one
+    return;
+  }
+  $from = $previous;
+  $seconds = max(1,$now - $from['time']);
+  $writes = $sample['writes'] - $from['writes'];
+  $perDay = $writes * 86400 / $seconds;
+  if ( $perDay > $maxPerDay && $writes < $minWrites && empty($previous['warned']) ) return;   # too few writes to call it a rate: keep the older sample, the window grows
+  @file_put_contents($stateFile,json_encode($sample));
+  if ( $perDay <= $maxPerDay ) return;
+
+  # Which folders changed in the window. Unraid OS updates and plugin installs and updates (the .plg itself or a
+  # package) are one-off bursts, not a writer to fix.
+  $groups = [];
+  $burst = false;
+  $seen = 0;
+  try {
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("/boot",FilesystemIterator::SKIP_DOTS),RecursiveIteratorIterator::SELF_FIRST,RecursiveIteratorIterator::CATCH_GET_CHILD);
+    foreach ($it as $path => $info) {
+      $rel = substr($path,strlen("/boot/"));
+      $update = preg_match("#^(bz[a-z]+(\.sha256)?|previous/.*|config/plugins(-nextboot)?/[^/]+\.plg|config/plugins(-nextboot)?/[^/]+/.*\.(txz|tgz|plg))$#",$rel);   # plugins-nextboot: where "plugin download" stages an update for the next boot
+      if ( ++$seen > 50000 && ! $update ) continue;   # the folder names come from the first 50,000 entries; after that only a possible update file is still looked at
+      try {   # an entry can be gone by the time it is looked at (an update replaces files while the scan runs): skip it and go on
+        if ( $info->isLink() ) continue;
+        $mtime = $info->getMTime();
+        $isDir = $info->isDir();
+      } catch (Exception $e) {
+        continue;
+      }
+      if ( $mtime < $from['time'] || $mtime > $now ) continue;
+      if ( $update ) { $burst = true; break; }
+      $key = preg_match("#^config/plugins/[^/]+#",$rel,$m) ? $m[0] : ($isDir ? $rel : (dirname($rel) == "." ? "/" : dirname($rel)));
+      $groups[$key]['count'] = ($groups[$key]['count'] ?? 0) + 1;
+      if ( ! $isDir && $mtime >= ($groups[$key]['fileTime'] ?? 0) ) {
+        $groups[$key]['fileTime'] = $mtime;
+        $groups[$key]['file'] = basename($rel);
+      }
+      $groups[$key]['newest'] = max($groups[$key]['newest'] ?? 0,$mtime);
+    }
+  } catch (Exception $e) {
+    logger("Fix Common Problems: flashWriteRate could not list all of /boot");
+  }
+  if ( $burst ) {   # an update says nothing about a writer that was already reported: keep that warning until a window without an update decides
+    if ( is_array($previous['warned'] ?? null) ) {
+      @file_put_contents($stateFile,json_encode($sample + ["warned"=>$previous['warned']]));
+      addWarning($previous['warned'][0],$previous['warned'][1]);
+    }
+    return;
+  }
+  uasort($groups,function($a,$b) { return $b['newest'] <=> $a['newest'] ?: $b['count'] <=> $a['count']; });
+  $top = array_slice($groups,0,3,true);
+  # Folder and file names are shown in a reduced character set (anything else becomes "?").
+  $safe = function($name) { return preg_replace("#[^A-Za-z0-9 ._/+-]#","?",$name); };
+  $named = [];
+  foreach ($top as $folder => $g) {
+    $named[] = "<b>".$safe($folder)."</b>".(isset($g['file']) ? " (".$safe($g['file']).", changed ".date("Y-m-d H:i",$g['fileTime']).")" : "");
+  }
+  $first = $top ? $safe(key($top)) : "unknown folder";
+  $since = "since the previous scan at ".date("Y-m-d H:i",$from['time']);
+  $mb = round(($sample['sectors'] - $from['sectors']) * 512 / 1048576 * 86400 / $seconds,1);
+  $title = "<b>Boot flash</b> written often (most recent: $first)";
+  $text =
+    "The USB boot flash received ".number_format($writes)." writes $since, about ".number_format($perDay)." a day ($mb MB a day). ".
+    "Flash drives wear with every write, and Unraid's own Syslog Server help asks to use the flash mirror with care \"to avoid unnecessary wear and tear of the USB device\". ".
+    "Changed on the flash in that time: ".($named ? implode(", ",$named) : "no file times changed (the writes may come from a file that is created and deleted)").". ".
+    "A folder under config/plugins belongs to the plugin of that name: look in its settings for a place to keep its data or logs on a pool instead, or ask its author. ".
+    "If the writes were one-off (a flash backup restore, a large copy to the flash), ignore this warning.";
+  @file_put_contents($stateFile,json_encode($sample + ["warned"=>[$title,$text]]));
+  addWarning($title,$text);
+}
+
 ###################################################################
 # Check for scrub / balance schedules of a pool or disk that is gone #
 ###################################################################

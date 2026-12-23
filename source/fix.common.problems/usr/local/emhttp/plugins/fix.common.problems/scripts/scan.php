@@ -184,6 +184,7 @@ if ( $troubleshooting ?? false) {
 	"writeCacheDisabled",
 	"updatePluginSupport",
 	"flashSyslog",
+	"flashWriteRate",
 	"staleScrubBalanceSchedules",
 	"sysdream",
 	"legacyVFIO",
