@@ -199,6 +199,8 @@ if ( $troubleshooting ?? false) {
 	"shareSpace69",
 	"testTLD",
 	"unknownPluginInstalled",
+	"sharedCommandProvidedByPlugin",
+	"caRequirementMissing",
 	"testDockerOptsIp",
 	"wrongCachePoolFiles",
 	"nocowMismatch",
