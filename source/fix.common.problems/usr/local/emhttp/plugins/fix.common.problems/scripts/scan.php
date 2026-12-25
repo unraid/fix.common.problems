@@ -214,6 +214,7 @@ if ( $troubleshooting ?? false) {
 	"syslinuxRoot",
 	"unraidPatchInstalled",
 	"TSHostMode",
+	"dockerRootShareWrite",
 	"amdResetReason"
 	);
     if ( $fixSettings['dockerContainerCheck'] == "false" ) {
